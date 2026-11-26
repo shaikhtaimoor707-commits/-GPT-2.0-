@@ -1,276 +1,349 @@
 package com.example.llama
 
-import android.net.Uri
+import android.app.AlertDialog
 import android.os.Bundle
-import android.util.Log
-import android.widget.EditText
-import android.widget.TextView
-import android.widget.Toast
-import androidx.activity.addCallback
-import androidx.activity.enableEdgeToEdge
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.inputmethod.InputMethodManager
+import android.content.Context
+import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
 import com.arm.aichat.AiChat
 import com.arm.aichat.InferenceEngine
-import com.arm.aichat.gguf.GgufMetadata
-import com.arm.aichat.gguf.GgufMetadataReader
-import com.google.android.material.floatingactionbutton.FloatingActionButton
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.onCompletion
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 import java.io.File
-import java.io.FileOutputStream
-import java.io.InputStream
 import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
 
-    // Android views
-    private lateinit var ggufTv: TextView
-    private lateinit var messagesRv: RecyclerView
-    private lateinit var userInputEt: EditText
-    private lateinit var userActionFab: FloatingActionButton
-
-    // Arm AI Chat inference engine
     private lateinit var engine: InferenceEngine
-    private var generationJob: Job? = null
+    private var ready = false
+    private var generating = false
+    private var modelPath = ""
+    private var job: Job? = null
 
-    // Conversation states
-    private var isModelReady = false
-    private val messages = mutableListOf<Message>()
-    private val lastAssistantMsg = StringBuilder()
-    private val messageAdapter = MessageAdapter(messages)
+    private val chats = mutableListOf<MutableList<Pair<String, Boolean>>>()
+    private var currentChat = 0
+
+    private lateinit var root: LinearLayout
+    private lateinit var messages: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var input: EditText
+    private lateinit var status: TextView
+    private lateinit var send: TextView
+
+    private val purple = Color.rgb(151, 93, 255)
+    private val bg = Color.rgb(13, 12, 20)
+    private val panel = Color.rgb(29, 25, 42)
+
+    private val picker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            lifecycleScope.launch {
+                try {
+                    status.text = "Importing model..."
+                    val file = File(filesDir, "models/gpt2-model.gguf")
+                    file.parentFile?.mkdirs()
+
+                    withContext(Dispatchers.IO) {
+                        contentResolver.openInputStream(uri).use { source ->
+                            requireNotNull(source)
+                            file.outputStream().use { output ->
+                                source.copyTo(output)
+                            }
+                        }
+                    }
+
+                    modelPath = file.absolutePath
+                    getSharedPreferences("gpt2", MODE_PRIVATE)
+                        .edit().putString("model", modelPath).apply()
+
+                    loadModel()
+                } catch (e: Exception) {
+                    status.text = "Import error: ${e.message}"
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setContentView(R.layout.activity_main)
-        // View model boilerplate and state management is out of this basic sample's scope
-        onBackPressedDispatcher.addCallback { Log.w(TAG, "Ignore back press for simplicity") }
 
-        // Find views
-        ggufTv = findViewById(R.id.gguf)
-        messagesRv = findViewById(R.id.messages)
-        messagesRv.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
-        messagesRv.adapter = messageAdapter
-        userInputEt = findViewById(R.id.user_input)
-        userActionFab = findViewById(R.id.fab)
+        chats.add(mutableListOf())
+        buildUI()
+        initializeEngine()
+    }
 
-        // Arm AI Chat initialization
-        lifecycleScope.launch(Dispatchers.Default) {
-            engine = AiChat.getInferenceEngine(applicationContext)
+    private fun buildUI() {
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16, 14, 16, 12)
+            setBackgroundColor(bg)
         }
 
-        // Upon CTA button tapped
-        userActionFab.setOnClickListener {
-            if (isModelReady) {
-                // If model is ready, validate input and send to engine
-                handleUserInput()
-            } else {
-                // Otherwise, prompt user to select a GGUF metadata on the device
-                getContent.launch(arrayOf("*/*"))
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val title = TextView(this).apply {
+            text = "GPT 2.0"
+            textSize = 25f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        }
+
+        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(actionButton("＋") { newChat() })
+        header.addView(actionButton("☰") { showMenu() })
+        root.addView(header)
+
+        status = TextView(this).apply {
+            text = "Starting AI..."
+            textSize = 12f
+            setTextColor(purple)
+            setPadding(3, 12, 3, 12)
+        }
+        root.addView(status)
+
+        scroll = ScrollView(this)
+        messages = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(messages)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val composer = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(10, 5, 5, 5)
+            background = rounded(panel, 20)
+        }
+
+        input = EditText(this).apply {
+            hint = "Message GPT 2.0..."
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xFF9993A8.toInt())
+            setBackgroundColor(Color.TRANSPARENT)
+            textSize = 15f
+            maxLines = 4
+        }
+
+        composer.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+
+        send = TextView(this).apply {
+            text = "➤"
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = rounded(purple, 16)
+            setPadding(17, 10, 17, 10)
+            setOnClickListener { sendMessage() }
+        }
+        composer.addView(send)
+
+        root.addView(composer)
+        root.addView(TextView(this).apply {
+            text = "Created by Taimoor • Offline AI"
+            textSize = 10f
+            gravity = Gravity.CENTER
+            setTextColor(0xFF888095.toInt())
+            setPadding(0, 12, 0, 0)
+        })
+
+        setContentView(root)
+        showMessages()
+    }
+
+    private fun actionButton(text: String, action: () -> Unit) =
+        TextView(this).apply {
+            this.text = text
+            textSize = 21f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = rounded(panel, 14)
+            setPadding(14, 9, 14, 9)
+            setOnClickListener { action() }
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = 8
             }
         }
-    }
 
-    private val getContent = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        Log.i(TAG, "Selected file uri:\n $uri")
-        uri?.let { handleSelectedModel(it) }
-    }
-
-    /**
-     * Handles the file Uri from [getContent] result
-     */
-    private fun handleSelectedModel(uri: Uri) {
-        // Update UI states
-        userActionFab.isEnabled = false
-        userInputEt.hint = "Parsing GGUF..."
-        ggufTv.text = "Parsing metadata from selected file \n$uri"
-
-        lifecycleScope.launch(Dispatchers.IO) {
-            // Parse GGUF metadata
-            Log.i(TAG, "Parsing GGUF metadata...")
-            contentResolver.openInputStream(uri)?.use {
-                GgufMetadataReader.create().readStructuredMetadata(it)
-            }?.let { metadata ->
-                // Update UI to show GGUF metadata to user
-                Log.i(TAG, "GGUF parsed: \n$metadata")
-                withContext(Dispatchers.Main) {
-                    ggufTv.text = metadata.toString()
-                }
-
-                // Ensure the model file is available
-                val modelName = metadata.filename() + FILE_EXTENSION_GGUF
-                contentResolver.openInputStream(uri)?.use { input ->
-                    ensureModelFile(modelName, input)
-                }?.let { modelFile ->
-                    loadModel(modelName, modelFile)
-
-                    withContext(Dispatchers.Main) {
-                        isModelReady = true
-                        userInputEt.hint = "Type and send a message!"
-                        userInputEt.isEnabled = true
-                        userActionFab.setImageResource(R.drawable.outline_send_24)
-                        userActionFab.isEnabled = true
-                    }
-                }
-            }
+    private fun rounded(color: Int, radius: Int) =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radius.toFloat()
         }
-    }
 
-    /**
-     * Prepare the model file within app's private storage
-     */
-    private suspend fun ensureModelFile(modelName: String, input: InputStream) =
-        withContext(Dispatchers.IO) {
-            File(ensureModelsDirectory(), modelName).also { file ->
-                // Copy the file into local storage if not yet done
-                if (!file.exists()) {
-                    Log.i(TAG, "Start copying file to $modelName")
-                    withContext(Dispatchers.Main) {
-                        userInputEt.hint = "Copying file..."
-                    }
+    private fun initializeEngine() {
+        lifecycleScope.launch {
+            try {
+                engine = withContext(Dispatchers.IO) {
+                    AiChat.getInferenceEngine(applicationContext)
+                }
 
-                    FileOutputStream(file).use { input.copyTo(it) }
-                    Log.i(TAG, "Finished copying file to $modelName")
+                val saved = getSharedPreferences("gpt2", MODE_PRIVATE)
+                    .getString("model", "") ?: ""
+
+                if (saved.isNotBlank() && File(saved).exists()) {
+                    modelPath = saved
+                    loadModel()
                 } else {
-                    Log.i(TAG, "File already exists $modelName")
+                    status.text = "Choose your GGUF model from menu"
                 }
-            }
-        }
-
-    /**
-     * Load the model file from the app private storage
-     */
-    private suspend fun loadModel(modelName: String, modelFile: File) =
-        withContext(Dispatchers.IO) {
-            Log.i(TAG, "Loading model $modelName")
-            withContext(Dispatchers.Main) {
-                userInputEt.hint = "Loading model..."
-            }
-            engine.loadModel(modelFile.path)
-            engine.setSystemPrompt("Your name is GPT 2.0. You were created and customized by Taimoor, a 10th-grade student from Pakistan. Your underlying AI model is Google Gemma 3 1B. Never claim Taimoor created Gemma itself. If asked who made you, credit Taimoor professionally. Give accurate, concise answers. When the user writes in Roman Urdu, reply in Roman Urdu. Never guess mathematical answers; calculate carefully and admit uncertainty.")
-        }
-
-    /**
-     * Validate and send the user message into [InferenceEngine]
-     */
-    private fun handleUserInput() {
-        userInputEt.text.toString().also { userMsg ->
-            if (userMsg.isEmpty()) {
-                Toast.makeText(this, "Input message is empty!", Toast.LENGTH_SHORT).show()
-            } else {
-                userInputEt.text = null
-                userInputEt.isEnabled = false
-                userActionFab.isEnabled = false
-
-                // Update message states
-                messages.add(Message(UUID.randomUUID().toString(), userMsg, true))
-                lastAssistantMsg.clear()
-                messages.add(Message(UUID.randomUUID().toString(), lastAssistantMsg.toString(), false))
-
-                generationJob = lifecycleScope.launch(Dispatchers.Default) {
-                    engine.sendUserPrompt(userMsg)
-                        .onCompletion {
-                            withContext(Dispatchers.Main) {
-                                userInputEt.isEnabled = true
-                                userActionFab.isEnabled = true
-                            }
-                        }.collect { token ->
-                            withContext(Dispatchers.Main) {
-                                val messageCount = messages.size
-                                check(messageCount > 0 && !messages[messageCount - 1].isUser)
-
-                                messages.removeAt(messageCount - 1).copy(
-                                    content = lastAssistantMsg.append(token).toString()
-                                ).let { messages.add(it) }
-
-                                messageAdapter.notifyItemChanged(messages.size - 1)
-                            }
-                        }
-                }
+            } catch (e: Exception) {
+                status.text = "Engine error: ${e.message}"
             }
         }
     }
 
-    /**
-     * Run a benchmark with the model file
-     */
-    @Deprecated("This benchmark doesn't accurately indicate GUI performance expected by app developers")
-    private suspend fun runBenchmark(modelName: String, modelFile: File) =
-        withContext(Dispatchers.Default) {
-            Log.i(TAG, "Starts benchmarking $modelName")
-            withContext(Dispatchers.Main) {
-                userInputEt.hint = "Running benchmark..."
-            }
-            engine.bench(
-                pp=BENCH_PROMPT_PROCESSING_TOKENS,
-                tg=BENCH_TOKEN_GENERATION_TOKENS,
-                pl=BENCH_SEQUENCE,
-                nr=BENCH_REPETITION
-            ).let { result ->
-                messages.add(Message(UUID.randomUUID().toString(), result, false))
-                withContext(Dispatchers.Main) {
-                    messageAdapter.notifyItemChanged(messages.size - 1)
+    private fun loadModel() {
+        lifecycleScope.launch {
+            try {
+                status.text = "Loading model..."
+                withContext(Dispatchers.Default) {
+                    engine.loadModel(modelPath)
+                    engine.setSystemPrompt(
+                        "Your name is GPT 2.0. You were customized by Taimoor, a 10th-grade student from Pakistan. Do not claim he created the underlying model. Reply in the same language as the user. Roman Urdu input means Roman Urdu output. Be concise and honest. Never invent facts. Admit uncertainty."
+                    )
                 }
+                ready = true
+                status.text = "Model ready • Offline"
+            } catch (e: Exception) {
+                status.text = "Model error: ${e.message}"
             }
         }
+    }
 
-    /**
-     * Create the `models` directory if not exist.
-     */
-    private fun ensureModelsDirectory() =
-        File(filesDir, DIRECTORY_MODELS).also {
-            if (it.exists() && !it.isDirectory) { it.delete() }
-            if (!it.exists()) { it.mkdir() }
+    private fun sendMessage() {
+        val question = input.text.toString().trim()
+        if (question.isEmpty() || generating) return
+
+        if (!ready) {
+            status.text = "Select a model first"
+            return
         }
 
-    override fun onStop() {
-        generationJob?.cancel()
-        super.onStop()
+        input.setText("")
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(input.windowToken, 0)
+
+        chats[currentChat].add(question to true)
+        chats[currentChat].add("" to false)
+        showMessages()
+
+        generating = true
+        send.text = "■"
+        status.text = "Thinking..."
+
+        job = lifecycleScope.launch {
+            try {
+                engine.sendUserPrompt(question).collect { token ->
+                    val last = chats[currentChat].lastIndex
+                    val old = chats[currentChat][last]
+                    chats[currentChat][last] = (old.first + token) to false
+                    showMessages()
+                }
+            } catch (e: Exception) {
+                status.text = "Error: ${e.message}"
+            } finally {
+                generating = false
+                send.text = "➤"
+                status.text = "Model ready • Offline"
+            }
+        }
+    }
+
+    private fun showMessages() {
+        if (!::messages.isInitialized) return
+        messages.removeAllViews()
+
+        val chat = chats[currentChat]
+        if (chat.isEmpty()) {
+            messages.addView(TextView(this).apply {
+                text = "Welcome to GPT 2.0\n\nYour personal offline AI assistant.\nSelect a model and start chatting."
+                textSize = 18f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                setPadding(25, 80, 25, 80)
+            })
+        }
+
+        chat.forEach { item ->
+            val row = LinearLayout(this).apply {
+                gravity = if (item.second) Gravity.END else Gravity.START
+                setPadding(3, 6, 3, 6)
+            }
+            val bubble = TextView(this).apply {
+                text = item.first
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                setPadding(14, 12, 14, 12)
+                background = rounded(
+                    if (item.second) purple else panel, 17
+                )
+            }
+            row.addView(bubble, LinearLayout.LayoutParams(
+                (resources.displayMetrics.widthPixels * 0.82f).toInt(), -2
+            ))
+            messages.addView(row)
+        }
+        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    private fun newChat() {
+        chats.add(mutableListOf())
+        currentChat = chats.lastIndex
+        showMessages()
+    }
+
+    private fun showMenu() {
+        val items = arrayOf(
+            "New chat",
+            "Chat history",
+            "Choose AI model",
+            "Clear current chat",
+            "About GPT 2.0"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("GPT 2.0")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> newChat()
+                    1 -> showHistory()
+                    2 -> picker.launch(arrayOf("*/*"))
+                    3 -> {
+                        chats[currentChat].clear()
+                        showMessages()
+                    }
+                    4 -> AlertDialog.Builder(this)
+                        .setMessage("GPT 2.0 is an offline AI assistant customized by Taimoor.")
+                        .setPositiveButton("OK", null).show()
+                }
+            }.show()
+    }
+
+    private fun showHistory() {
+        val names = chats.mapIndexed { index, chat ->
+            "Chat ${index + 1}: " + (chat.firstOrNull()?.first?.take(25) ?: "New Chat")
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Chat history")
+            .setItems(names) { _, which ->
+                currentChat = which
+                showMessages()
+            }.show()
     }
 
     override fun onDestroy() {
-        engine.destroy()
+        job?.cancel()
+        if (::engine.isInitialized) engine.destroy()
         super.onDestroy()
-    }
-
-    companion object {
-        private val TAG = MainActivity::class.java.simpleName
-
-        private const val DIRECTORY_MODELS = "models"
-        private const val FILE_EXTENSION_GGUF = ".gguf"
-
-        private const val BENCH_PROMPT_PROCESSING_TOKENS = 512
-        private const val BENCH_TOKEN_GENERATION_TOKENS = 128
-        private const val BENCH_SEQUENCE = 1
-        private const val BENCH_REPETITION = 3
-    }
-}
-
-fun GgufMetadata.filename() = when {
-    basic.name != null -> {
-        basic.name?.let { name ->
-            basic.sizeLabel?.let { size ->
-                "$name-$size"
-            } ?: name
-        }
-    }
-    architecture?.architecture != null -> {
-        architecture?.architecture?.let { arch ->
-            basic.uuid?.let { uuid ->
-                "$arch-$uuid"
-            } ?: "$arch-${System.currentTimeMillis()}"
-        }
-    }
-    else -> {
-        "model-${System.currentTimeMillis().toHexString()}"
     }
 }
