@@ -1,0 +1,43 @@
+
+name: Build GPT 2.0 APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.13113456" "cmake;3.31.6"
+
+      - name: Build APK
+        working-directory: examples/llama.android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Upload GPT 2.0 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GPT-2.0-APK
+          path: examples/llama.android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          
