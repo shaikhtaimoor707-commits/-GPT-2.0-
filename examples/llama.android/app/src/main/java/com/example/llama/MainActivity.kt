@@ -156,6 +156,7 @@ class MainActivity : AppCompatActivity() {
                 userInputEt.hint = "Loading model..."
             }
             engine.loadModel(modelFile.path)
+            engine.setSystemPrompt("Your name is GPT 2.0. You were created and customized by Taimoor, a 10th-grade student from Pakistan. Your underlying AI model is Google Gemma 3 1B. Never claim Taimoor created Gemma itself. If asked who made you, credit Taimoor professionally. Give accurate, concise answers. When the user writes in Roman Urdu, reply in Roman Urdu. Never guess mathematical answers; calculate carefully and admit uncertainty.")
         }
 
     /**
