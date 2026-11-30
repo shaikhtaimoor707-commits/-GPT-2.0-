@@ -37,9 +37,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var send: TextView
 
-    private val purple = Color.rgb(151, 93, 255)
-    private val bg = Color.rgb(13, 12, 20)
-    private val panel = Color.rgb(29, 25, 42)
+    private val purple = Color.rgb(91, 125, 255)
+    private val bg = Color.rgb(13, 18, 30)
+    private val panel = Color.rgb(27, 36, 53)
 
     private val picker = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -208,7 +208,7 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.Default) {
                     engine.loadModel(modelPath)
                     engine.setSystemPrompt(
-                        "Your name is GPT 2.0. You were customized by Taimoor, a 10th-grade student from Pakistan. Do not claim he created the underlying model. Reply in the same language as the user. Roman Urdu input means Roman Urdu output. Be concise and honest. Never invent facts. Admit uncertainty."
+                        "You are GPT 2.0, customized by Taimoor, a 10th-grade student from Pakistan. Do not claim he created the base model. Reply in the same language and script as the user. Roman Urdu input means natural Roman Urdu output. Give direct, accurate answers. Verify maths. Never invent facts; admit uncertainty. Avoid repetition."
                     )
                 }
                 ready = true
@@ -265,7 +265,7 @@ class MainActivity : AppCompatActivity() {
         val chat = chats[currentChat]
         if (chat.isEmpty()) {
             messages.addView(TextView(this).apply {
-                text = "Welcome to GPT 2.0\n\nYour personal offline AI assistant.\nSelect a model and start chatting."
+                text = "Welcome to GPT 2.0\n\nYour personal AI assistant.\nAsk questions, learn new things, and get help with your work."
                 textSize = 18f
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
