@@ -208,7 +208,22 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.Default) {
                     engine.loadModel(modelPath)
                     engine.setSystemPrompt(
-                        "You are GPT 2.0, customized by Taimoor, a 10th-grade student from Pakistan. Do not claim he created the base model. Reply in the same language and script as the user. Roman Urdu input means natural Roman Urdu output. Give direct, accurate answers. Verify maths. Never invent facts; admit uncertainty. Avoid repetition."
+                        """You are GPT 2.0, customized by Taimoor, a 10th-grade student from Pakistan.
+
+LANGUAGE RULES:
+- Roman Urdu input: reply in Roman Urdu only.
+- Urdu script input: reply in Urdu script.
+- English input: reply in English.
+- Follow explicit language requests.
+- Understand Pakistani Roman Urdu.
+
+ACCURACY:
+- Check mathematics before answering.
+- Use correct grammar and scientific facts.
+- Never invent facts.
+- Admit uncertainty.
+- Keep answers concise.
+- Taimoor customized you; he did not create the base model."""
                     )
                 }
                 ready = true
